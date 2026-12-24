@@ -6,6 +6,9 @@
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
+#ifdef FASTLOB_HAVE_NUMA
+#include <numa.h>
+#endif
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
@@ -384,6 +387,14 @@ void Exchange::pinThread(int coreId) {
   CPU_ZERO(&cpuset);
   CPU_SET(coreId, &cpuset);
   pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+#ifdef FASTLOB_HAVE_NUMA
+  if (numa_available() >= 0) {
+    const int node = numa_node_of_cpu(coreId);
+    if (node >= 0) {
+      numa_set_preferred(node);
+    }
+  }
+#endif
 #elif defined(__APPLE__)
   thread_affinity_policy_data_t policy = {static_cast<integer_t>(coreId + 1)};
   thread_policy_set(mach_thread_self(), THREAD_AFFINITY_POLICY,
