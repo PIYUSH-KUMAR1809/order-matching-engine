@@ -17,6 +17,10 @@ numpy = ["numpy>=1.22"]
 
 [tool.setuptools]
 package-dir = { "" = "python" }
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["python"]
+
+[tool.setuptools.package-data]
+fastlob = ["*.so", "*.dylib"]

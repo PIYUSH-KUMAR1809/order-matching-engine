@@ -10,11 +10,22 @@ jobs:
     name: Build wheel on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14]
+        include:
+          - os: ubuntu-latest
+            plat: linux_x86_64
+            lib: libfastlob.so
+          - os: macos-latest
+            plat: macosx_14_0_arm64
+            lib: libfastlob.dylib
 
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: Install Linux deps
         if: runner.os == 'Linux'
@@ -26,18 +37,18 @@ jobs:
           cmake --build build --target fastlob -j
 
       - name: Stage shared library into package
-        run: |
-          if [ -f build/src/libfastlob.so ]; then
-            cp build/src/libfastlob.so python/fastlob/
-          elif [ -f build/src/libfastlob.dylib ]; then
-            cp build/src/libfastlob.dylib python/fastlob/
-          fi
+        run: cp "build/src/${{ matrix.lib }}" python/fastlob/
 
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v2.22.0
-        env:
-          CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-*"
-          CIBW_SKIP: "*-musllinux_* *-win32"
+      - name: Build platform wheel
+        run: |
+          python -m pip install --upgrade pip wheel build
+          python -m build --wheel --outdir wheelhouse -C--build-option=--plat-name=${{ matrix.plat }}
+          python -m zipfile -l wheelhouse/*.whl | grep "${{ matrix.lib }}"
+
+      - name: Smoke-test installed wheel
+        run: |
+          python -m pip install wheelhouse/*.whl
+          python -c "import fastlob; b = fastlob.OrderBook(); b.submit_limit(1, fastlob.Side.BUY, 10000, 10); assert b.best_bid == 10000"
 
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@v4
