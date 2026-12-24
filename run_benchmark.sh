@@ -1,15 +1,9 @@
-# Delete current build directory
-rm -rf ./build
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Create new build directory
-mkdir -p build
-cd build
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
 
-# Generate MakeFile
-cmake ..
-
-# Create executable
-make
-
-# Run benchmark
-./src/benchmark
+ctest --test-dir build --output-on-failure
+./build/src/benchmark --verify
+./build/src/benchmark

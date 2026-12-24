@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -10,131 +12,176 @@
 #include <emmintrin.h>
 #endif
 
-class SpinLock {
-  std::atomic_flag flag = ATOMIC_FLAG_INIT;
-
- public:
-  void lock() {
-    while (flag.test_and_set(std::memory_order_acquire)) {
-      while (flag.test(std::memory_order_relaxed)) {
+inline void cpu_pause() {
 #if defined(__x86_64__) || defined(_M_X64)
-        _mm_pause();
+  _mm_pause();
 #elif defined(__aarch64__)
-        asm volatile("yield");
+  asm volatile("yield" ::: "memory");
 #else
-        std::this_thread::yield();
+  std::this_thread::yield();
 #endif
-      }
-    }
-  }
-
-  void unlock() { flag.clear(std::memory_order_release); }
-};
+}
 
 template <typename T>
 class RingBuffer {
  public:
   explicit RingBuffer(size_t size)
-      : size_(size), buffer_(std::make_unique<T[]>(size)), head_(0), tail_(0) {}
+      : capacity_(roundUpPow2(size < 2 ? 2 : size)),
+        mask_(capacity_ - 1),
+        buffer_(std::make_unique<T[]>(capacity_)) {}
 
   RingBuffer(const RingBuffer&) = delete;
   RingBuffer& operator=(const RingBuffer&) = delete;
 
   bool push(const T& item) {
-    lock_.lock();
-    size_t next_tail = (tail_ + 1) % size_;
-    if (next_tail == head_) {
-      lock_.unlock();
-      return false;
+    const size_t tail = tail_.load(std::memory_order_relaxed);
+    if (tail - cachedHead_ >= capacity_) {
+      cachedHead_ = head_.load(std::memory_order_acquire);
+      if (tail - cachedHead_ >= capacity_) {
+        return false;
+      }
     }
-    buffer_[tail_] = item;
-    tail_ = next_tail;
-    lock_.unlock();
+    buffer_[tail & mask_] = item;
+    tail_.store(tail + 1, std::memory_order_release);
     return true;
   }
 
   bool pop(T& item) {
-    lock_.lock();
-    if (head_ == tail_) {
-      lock_.unlock();
-      return false;
+    const size_t head = head_.load(std::memory_order_relaxed);
+    if (cachedTail_ == head) {
+      cachedTail_ = tail_.load(std::memory_order_acquire);
+      if (cachedTail_ == head) {
+        return false;
+      }
     }
-    item = buffer_[head_];
-    head_ = (head_ + 1) % size_;
-    lock_.unlock();
+    item = buffer_[head & mask_];
+    head_.store(head + 1, std::memory_order_release);
     return true;
   }
 
   bool push_block(const T& item) {
-    while (true) {
-      lock_.lock();
-      size_t next_tail = (tail_ + 1) % size_;
-      if (next_tail != head_) {
-        buffer_[tail_] = item;
-        tail_ = next_tail;
-        lock_.unlock();
-        return true;
-      }
-      lock_.unlock();
-      std::this_thread::yield();
+    while (!push(item)) {
+      cpu_pause();
     }
-  }
-
-  bool push_batch(const T* items, size_t count) {
-    if (count == 0) return true;
-    lock_.lock();
-    size_t available = (size_ + head_ - tail_ - 1) % size_;
-    if (count > available) {
-      lock_.unlock();
-      return false;
-    }
-
-    size_t first_chunk = std::min(count, size_ - tail_);
-    std::memcpy(&buffer_[tail_], items, first_chunk * sizeof(T));
-    if (first_chunk < count) {
-      std::memcpy(&buffer_[0], items + first_chunk,
-                  (count - first_chunk) * sizeof(T));
-    }
-    tail_ = (tail_ + count) % size_;
-
-    lock_.unlock();
     return true;
   }
 
-  size_t pop_batch(T* dest, size_t max_count) {
-    lock_.lock();
-    if (head_ == tail_) {
-      lock_.unlock();
-      return 0;
+  bool push_batch(const T* items, size_t count) {
+    if (__builtin_expect(count == 0, 0)) return true;
+    const size_t tail = tail_.load(std::memory_order_relaxed);
+    if (capacity_ - (tail - cachedHead_) < count) {
+      cachedHead_ = head_.load(std::memory_order_acquire);
+      if (capacity_ - (tail - cachedHead_) < count) {
+        return false;
+      }
     }
 
-    size_t available = (size_ + tail_ - head_) % size_;
-    size_t count = std::min(max_count, available);
-
-    size_t first_chunk = std::min(count, size_ - head_);
-    std::memcpy(dest, &buffer_[head_], first_chunk * sizeof(T));
-    if (first_chunk < count) {
-      std::memcpy(dest + first_chunk, &buffer_[0],
-                  (count - first_chunk) * sizeof(T));
+    const size_t start = tail & mask_;
+    const size_t firstChunk = std::min(count, capacity_ - start);
+    std::memcpy(&buffer_[start], items, firstChunk * sizeof(T));
+    if (firstChunk < count) {
+      std::memcpy(&buffer_[0], items + firstChunk,
+                  (count - firstChunk) * sizeof(T));
     }
-    head_ = (head_ + count) % size_;
+    tail_.store(tail + count, std::memory_order_release);
+    return true;
+  }
 
-    lock_.unlock();
+  void push_batch_spin(const T* items, size_t count) {
+    if (__builtin_expect(count == 0, 0)) return;
+    int spins = 0;
+    while (!push_batch(items, count)) {
+      if (++spins < 256) {
+        cpu_pause();
+      } else {
+        std::this_thread::yield();
+        spins = 0;
+      }
+    }
+  }
+
+  size_t peek_batch(size_t maxCount, const T*& p1, size_t& n1, const T*& p2,
+                    size_t& n2) {
+    const size_t head = head_.load(std::memory_order_relaxed);
+    size_t avail = cachedTail_ - head;
+    if (avail == 0) {
+      cachedTail_ = tail_.load(std::memory_order_acquire);
+      avail = cachedTail_ - head;
+      if (avail == 0) return 0;
+    }
+    const size_t count = std::min(maxCount, avail);
+    const size_t start = head & mask_;
+    n1 = std::min(count, capacity_ - start);
+    p1 = &buffer_[start];
+    n2 = count - n1;
+    p2 = (n2 > 0) ? &buffer_[0] : nullptr;
     return count;
   }
 
-  size_t size() {
-    lock_.lock();
-    size_t count = (size_ + tail_ - head_) % size_;
-    lock_.unlock();
+  [[gnu::always_inline]] inline void commit_pop(size_t count) {
+    const size_t head = head_.load(std::memory_order_relaxed);
+    head_.store(head + count, std::memory_order_release);
+  }
+
+  size_t pop_batch(T* dest, size_t maxCount) {
+    const T* p1 = nullptr;
+    const T* p2 = nullptr;
+    size_t n1 = 0;
+    size_t n2 = 0;
+    const size_t count = peek_batch(maxCount, p1, n1, p2, n2);
+    if (count == 0) return 0;
+    std::memcpy(dest, p1, n1 * sizeof(T));
+    if (n2 > 0) {
+      std::memcpy(dest + n1, p2, n2 * sizeof(T));
+    }
+    commit_pop(count);
     return count;
   }
+
+  size_t reserve_write(size_t maxCount, T*& p1, size_t& n1, T*& p2,
+                       size_t& n2) {
+    const size_t tail = tail_.load(std::memory_order_relaxed);
+    size_t avail = capacity_ - (tail - cachedHead_);
+    if (avail == 0) {
+      cachedHead_ = head_.load(std::memory_order_acquire);
+      avail = capacity_ - (tail - cachedHead_);
+      if (avail == 0) return 0;
+    }
+    const size_t count = std::min(maxCount, avail);
+    const size_t start = tail & mask_;
+    n1 = std::min(count, capacity_ - start);
+    p1 = &buffer_[start];
+    n2 = count - n1;
+    p2 = (n2 > 0) ? &buffer_[0] : nullptr;
+    return count;
+  }
+
+  [[gnu::always_inline]] inline void commit_write(size_t count) {
+    const size_t tail = tail_.load(std::memory_order_relaxed);
+    tail_.store(tail + count, std::memory_order_release);
+  }
+
+  size_t size() const {
+    const size_t tail = tail_.load(std::memory_order_acquire);
+    const size_t head = head_.load(std::memory_order_acquire);
+    return tail - head;
+  }
+
+  size_t capacity() const { return capacity_; }
 
  private:
-  size_t size_;
-  std::unique_ptr<T[]> buffer_;
-  size_t head_;
-  size_t tail_;
+  static size_t roundUpPow2(size_t v) {
+    size_t p = 1;
+    while (p < v) p <<= 1;
+    return p;
+  }
 
-  alignas(128) SpinLock lock_;
+  const size_t capacity_;
+  const size_t mask_;
+  std::unique_ptr<T[]> buffer_;
+
+  alignas(128) std::atomic<size_t> tail_{0};
+  alignas(128) size_t cachedHead_{0};
+  alignas(128) std::atomic<size_t> head_{0};
+  alignas(128) size_t cachedTail_{0};
 };

@@ -1,5 +1,8 @@
 # Build artifacts
 build/
+build-pgo*/
+*.profraw
+*.profdata
 bin/
 lib/
 *.o
@@ -25,3 +28,4 @@ __pycache__/
 OPERATIONAL_GUIDE.md
 PROJECT_DEEP_DIVE.md
 data/
+docs/
