@@ -9,6 +9,10 @@
 
 #ifdef __linux__
 #include <sys/mman.h>
+#ifdef FASTLOB_HAVE_NUMA
+#include <numa.h>
+#include <numaif.h>
+#endif
 #endif
 
 #include "Bitset.hpp"
@@ -44,14 +48,20 @@ static_assert(sizeof(PriceLevel) == 32, "PriceLevel must be 32 bytes");
 
 class SlabArena {
  public:
-  explicit SlabArena(size_t initialBytes = 4 * 1024 * 1024)
-      : chunkSize_(initialBytes) {
+  explicit SlabArena(size_t initialBytes = 4 * 1024 * 1024, int numaNode = -1)
+      : chunkSize_(initialBytes), numaNode_(numaNode) {
     chunks_.push_back(std::make_unique<std::byte[]>(chunkSize_));
-#ifdef __linux__
-    if (chunkSize_ >= 2 * 1024 * 1024) {
-      madvise(chunks_.back().get(), chunkSize_, MADV_HUGEPAGE);
+    adviseChunk(chunks_.back().get(), chunkSize_);
+  }
+
+  void setNumaNode(int numaNode) {
+    numaNode_ = numaNode;
+    if (!chunks_.empty()) {
+      bindChunk(chunks_[0].get(), chunkSize_);
+      for (size_t i = 1; i < chunks_.size(); ++i) {
+        bindChunk(chunks_[i].get(), chunkSizes_[i - 1]);
+      }
     }
-#endif
   }
 
   RestingOrder* alloc(size_t count) {
@@ -73,16 +83,36 @@ class SlabArena {
   }
 
  private:
+  void adviseChunk(std::byte* ptr, size_t bytes) const {
+#ifdef __linux__
+    if (bytes >= 2 * 1024 * 1024) {
+      madvise(ptr, bytes, MADV_HUGEPAGE);
+    }
+#else
+    (void)ptr;
+    (void)bytes;
+#endif
+    bindChunk(ptr, bytes);
+  }
+
+  void bindChunk(std::byte* ptr, size_t bytes) const {
+#if defined(__linux__) && defined(FASTLOB_HAVE_NUMA)
+    if (numaNode_ >= 0 && numaNode_ < 64 && numa_available() >= 0) {
+      unsigned long nodemask = 1UL << numaNode_;
+      mbind(ptr, bytes, MPOL_BIND, &nodemask, sizeof(nodemask) * 8, 0);
+    }
+#else
+    (void)ptr;
+    (void)bytes;
+#endif
+  }
+
   [[gnu::noinline]] RestingOrder* allocSlow(size_t bytes) {
     ++chunkIndex_;
     if (chunkIndex_ >= chunks_.size()) {
       const size_t newCap = std::max(chunkSize_, bytes + 64);
       chunks_.push_back(std::make_unique<std::byte[]>(newCap));
-#ifdef __linux__
-      if (newCap >= 2 * 1024 * 1024) {
-        madvise(chunks_.back().get(), newCap, MADV_HUGEPAGE);
-      }
-#endif
+      adviseChunk(chunks_.back().get(), newCap);
       chunkSizes_.push_back(newCap);
     }
     currentCap_ = chunkSizes_[chunkIndex_ - 1];
@@ -91,6 +121,7 @@ class SlabArena {
   }
 
   size_t chunkSize_;
+  int numaNode_ = -1;
   size_t currentCap_ = chunkSize_;
   size_t chunkIndex_ = 0;
   size_t offset_ = 0;

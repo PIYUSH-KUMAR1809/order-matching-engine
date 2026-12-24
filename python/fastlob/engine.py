@@ -84,8 +84,11 @@ def _load_library() -> ctypes.CDLL:
     if env_path:
         return ctypes.CDLL(env_path)
 
+    pkg_dir = Path(__file__).resolve().parent
     root = Path(__file__).resolve().parents[2]
     candidates = [
+        pkg_dir / "libfastlob.dylib",
+        pkg_dir / "libfastlob.so",
         root / "build" / "src" / "libfastlob.dylib",
         root / "build" / "src" / "libfastlob.so",
     ]

@@ -1,0 +1,61 @@
+name: Build PyPI Wheels
+
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+jobs:
+  wheels:
+    name: Build wheel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-14]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libnuma-dev
+
+      - name: Configure and build libfastlob
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DPORTABLE_BUILD=ON
+          cmake --build build --target fastlob -j
+
+      - name: Stage shared library into package
+        run: |
+          if [ -f build/src/libfastlob.so ]; then
+            cp build/src/libfastlob.so python/fastlob/
+          elif [ -f build/src/libfastlob.dylib ]; then
+            cp build/src/libfastlob.dylib python/fastlob/
+          fi
+
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v2.22.0
+        env:
+          CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-*"
+          CIBW_SKIP: "*-musllinux_* *-win32"
+
+      - name: Upload wheel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  publish:
+    needs: wheels
+    if: startsWith(github.ref, 'refs/tags/v') && secrets.PYPI_API_TOKEN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -16,6 +17,7 @@
 #include "Exchange.hpp"
 #include "MatchingStrategy.hpp"
 #include "OrderBook.hpp"
+#include "Replication.hpp"
 #include "RingBuffer.hpp"
 #include "RiskEngine.hpp"
 #include "TcpServer.hpp"
@@ -1276,4 +1278,136 @@ TEST(ProtocolsTest, UdpMarketDataPublisherLoopback) {
   EXPECT_EQ(frame.symbolId, 3);
   EXPECT_EQ(frame.price, 15050);
   EXPECT_EQ(frame.quantity, 75u);
+}
+
+TEST(ReplicationTest, ElectionQuorumCatchUpAndConflictTruncation) {
+  replication::ReplicationNode n1(1, {2, 3}, 100);
+  replication::ReplicationNode n2(2, {1, 3}, 100);
+  replication::ReplicationNode n3(3, {1, 2}, 100);
+
+  auto voteReq = n1.startElection();
+  EXPECT_TRUE(n1.receiveVoteResponse(n2.handleVoteRequest(voteReq)));
+  EXPECT_EQ(n1.role(), replication::Role::Leader);
+  EXPECT_EQ(n1.currentTerm(), 1u);
+
+  auto makeAdd = [](uint64_t id, uint8_t side, int64_t price, uint32_t qty) {
+    wal::WalRecord r{};
+    r.op = wal::WalRecord::Add;
+    r.orderId = id;
+    r.side = side;
+    r.price = price;
+    r.quantity = qty;
+    return r;
+  };
+
+  auto syncPair = [](replication::ReplicationNode& leader,
+                     replication::ReplicationNode& follower) {
+    for (int i = 0; i < 8; ++i) {
+      auto req = leader.buildAppendEntries(follower.nodeId());
+      auto resp = follower.handleAppendEntries(req);
+      leader.handleAppendResponse(resp);
+      if (resp.success && resp.matchIndex == leader.lastLogIndex()) break;
+    }
+  };
+
+  n1.propose(makeAdd(1, 1, 120, 100));
+  n1.propose(makeAdd(2, 0, 120, 40));
+  EXPECT_EQ(n1.commitIndex(), 0u);
+
+  syncPair(n1, n2);
+  EXPECT_EQ(n1.commitIndex(), 2u);
+  EXPECT_EQ(n1.lastApplied(), 2u);
+  EXPECT_EQ(n1.tradeCount(), 1u);
+
+  syncPair(n1, n2);
+  EXPECT_EQ(n2.commitIndex(), 2u);
+  EXPECT_EQ(n2.tradeCount(), n1.tradeCount());
+  EXPECT_EQ(n2.tradeChecksum(), n1.tradeChecksum());
+  EXPECT_EQ(n2.book().getBestAsk(), n1.book().getBestAsk());
+
+  n1.propose(makeAdd(3, 1, 125, 50));
+  syncPair(n1, n2);
+  EXPECT_EQ(n1.commitIndex(), 3u);
+
+  syncPair(n1, n3);
+  syncPair(n1, n3);
+  EXPECT_EQ(n3.commitIndex(), 3u);
+  EXPECT_EQ(n3.tradeCount(), n1.tradeCount());
+  EXPECT_EQ(n3.tradeChecksum(), n1.tradeChecksum());
+  EXPECT_EQ(n3.book().getBestAsk(), n1.book().getBestAsk());
+
+  auto staleVote = n1.startElection();
+  staleVote.term = 0;
+  EXPECT_FALSE(n2.handleVoteRequest(staleVote).granted);
+
+  auto voteReq2 = n2.startElection();
+  EXPECT_TRUE(n2.receiveVoteResponse(n3.handleVoteRequest(voteReq2)));
+  EXPECT_EQ(n2.role(), replication::Role::Leader);
+  EXPECT_EQ(n2.currentTerm(), 2u);
+
+  wal::WalRecord staleRec = makeAdd(99, 0, 110, 10);
+  staleRec.seq = 4;
+  replication::LogEntry staleEntry;
+  staleEntry.term = 1;
+  staleEntry.index = 4;
+  staleEntry.record = staleRec;
+  staleEntry.seal();
+  replication::AppendEntriesRequest fakeOld;
+  fakeOld.term = 1;
+  fakeOld.leaderId = 1;
+  fakeOld.prevLogIndex = 3;
+  fakeOld.prevLogTerm = 1;
+  fakeOld.entries.push_back(staleEntry);
+  EXPECT_FALSE(n2.handleAppendEntries(fakeOld).success);
+
+  n2.propose(makeAdd(4, 0, 120, 60));
+  syncPair(n2, n3);
+  syncPair(n2, n3);
+  EXPECT_EQ(n2.commitIndex(), 4u);
+  EXPECT_EQ(n2.tradeCount(), 2u);
+  EXPECT_EQ(n2.book().getBestAsk(), 125);
+  EXPECT_EQ(n3.book().getBestAsk(), 125);
+  EXPECT_EQ(n3.tradeChecksum(), n2.tradeChecksum());
+}
+
+TEST(ReplicationTest, SnapshotInstallCatchUp) {
+  const std::string snapPath = "/tmp/fastlob_repl_test_snap.bin";
+  std::remove(snapPath.c_str());
+
+  replication::ReplicationNode leader(1, {2, 3}, 100);
+  replication::ReplicationNode follower(2, {1, 3}, 100);
+  replication::ReplicationNode lagging(3, {1, 2}, 100);
+
+  auto v = leader.startElection();
+  ASSERT_TRUE(leader.receiveVoteResponse(follower.handleVoteRequest(v)));
+
+  wal::WalRecord r{};
+  r.op = wal::WalRecord::Add;
+  r.orderId = 1;
+  r.side = 1;
+  r.price = 130;
+  r.quantity = 80;
+  leader.propose(r);
+  r.orderId = 2;
+  r.side = 0;
+  r.price = 130;
+  r.quantity = 30;
+  leader.propose(r);
+
+  for (int i = 0; i < 4; ++i) {
+    leader.handleAppendResponse(
+        follower.handleAppendEntries(leader.buildAppendEntries(2)));
+  }
+  ASSERT_EQ(leader.commitIndex(), 2u);
+  ASSERT_TRUE(leader.saveSnapshot(snapPath));
+
+  ASSERT_TRUE(lagging.installSnapshot(leader.currentTerm(), leader.lastApplied(),
+                                      leader.termAt(leader.lastApplied()),
+                                      snapPath));
+  leader.notifyFollowerSnapshotInstalled(3, leader.lastApplied());
+
+  EXPECT_EQ(lagging.lastApplied(), leader.lastApplied());
+  EXPECT_EQ(lagging.book().getBestAsk(), 130);
+  EXPECT_EQ(lagging.book().getQueueAhead(1), 0u);
+  std::remove(snapPath.c_str());
 }
