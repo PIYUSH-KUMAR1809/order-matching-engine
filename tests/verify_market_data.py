@@ -13,23 +13,21 @@ def read_messages(sock, name):
         pass
 
 def verify():
-    # Client 1: Subscriber
+
     sub_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sub_sock.connect(('localhost', 8080))
     threading.Thread(target=read_messages, args=(sub_sock, "Subscriber"), daemon=True).start()
-    
+
     print("Subscriber connecting...")
     sub_sock.sendall(b"SUBSCRIBE BTC-USD\n")
     time.sleep(0.5)
 
-    # Client 2: Maker
     maker_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     maker_sock.connect(('localhost', 8080))
     print("Maker sending SELL order...")
     maker_sock.sendall(b"SELL BTC-USD 10 50000\n")
     time.sleep(0.5)
 
-    # Client 3: Taker
     taker_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     taker_sock.connect(('localhost', 8080))
     print("Taker sending BUY order...")

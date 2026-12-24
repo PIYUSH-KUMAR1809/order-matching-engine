@@ -14,9 +14,9 @@ def seed_data():
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.connect((HOST, PORT))
             print(f"Connected to {HOST}:{PORT}")
-            
+
             mid_price = 50000
-            
+
             print("Seeding Bids...")
             for i in range(50):
                 price = mid_price - random.randint(1, 1000)
@@ -33,9 +33,9 @@ def seed_data():
             for i in range(10):
                 match_price = mid_price + 50
                 send_command(s, f"BUY BTC-USD 5 {match_price}")
-                
+
             print("Done! Order Book should look populated.")
-            
+
     except ConnectionRefusedError:
         print("Error: Could not connect to server. Is it running?")
 

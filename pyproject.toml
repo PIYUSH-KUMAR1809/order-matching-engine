@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastlob"
+version = "3.0.0"
+description = "Ultra-low-latency C++20 Limit Order Book, Multi-Exchange Replay & Apple Metal GPU Backtesting SDK"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["hft", "lob", "orderbook", "matching-engine", "quant", "backtesting", "itch", "metal", "gpu"]
+dependencies = []
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.22"]
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+
+[tool.setuptools.packages.find]
+where = ["python"]

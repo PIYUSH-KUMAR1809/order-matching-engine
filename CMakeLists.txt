@@ -12,6 +12,8 @@ endif()
 
 option(ENABLE_TSAN "Enable Thread Sanitizer" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
+option(ENABLE_PGO_GEN "Build with Profile-Guided Optimization instrumentation" OFF)
+set(PGO_PROFILE_FILE "" CACHE FILEPATH "Path to PGO profile data file")
 
 if(ENABLE_CLANG_TIDY)
   find_program(CLANG_TIDY_EXE NAMES "clang-tidy")
@@ -30,20 +32,35 @@ else()
   add_compile_options(-march=native)
 endif()
 
+if(ENABLE_PGO_GEN)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-fprofile-instr-generate)
+    add_link_options(-fprofile-instr-generate)
+  else()
+    add_compile_options(-fprofile-generate)
+    add_link_options(-fprofile-generate)
+  endif()
+elseif(PGO_PROFILE_FILE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options("-fprofile-instr-use=${PGO_PROFILE_FILE}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+    add_link_options("-fprofile-instr-use=${PGO_PROFILE_FILE}")
+  else()
+    add_compile_options("-fprofile-use=${PGO_PROFILE_FILE}" -fprofile-correction)
+    add_link_options("-fprofile-use=${PGO_PROFILE_FILE}")
+  endif()
+endif()
+
 include(FetchContent)
 
-# Google Test
 FetchContent_Declare(
   googletest
   URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
 )
-# For Windows: Prevent overriding the parent project's compiler/linker settings
+
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-# Main source directory
 add_subdirectory(src)
 
-# Tests
 enable_testing()
 add_subdirectory(tests)
