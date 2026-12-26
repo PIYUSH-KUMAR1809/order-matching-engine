@@ -1,8 +1,8 @@
 # High-Performance C++20 & Metal GPU Order Matching Engine
 
-An audit-proof, institutional-grade C++20 Limit Order Book (LOB), multi-exchange feed engine, and Apple Metal zero-copy GPU backtester. Scaled from **14K -> 100K -> 571M CPU ops/sec -> 16.57 BILLION GPU ops/sec** on a single Apple M1 Pro laptop — with **100% bit-exact CPU vs GPU parity**, **42/42 passing unit tests**, and verification on **100M+ live NASDAQ ITCH 5.0 messages** and **2.48M real Binance BTC ETF-approval-day trades**.
+An audit-proof, institutional-grade C++20 Limit Order Book (LOB), multi-exchange feed engine, and Apple Metal zero-copy GPU backtester. Scaled from **14K -> 100K -> 571M CPU ops/sec -> 16.57 BILLION GPU ops/sec** on a single Apple M1 Pro laptop — with **100% bit-exact CPU vs GPU parity**, **44/44 passing unit tests**, and verification on **100M+ live NASDAQ ITCH 5.0 messages** and **2.48M real Binance BTC ETF-approval-day trades**.
 
-![C++](https://img.shields.io/badge/C++-20-blue.svg?style=flat&logo=c%2B%2B) ![Metal](https://img.shields.io/badge/Apple_Metal-16.57B_ops%2Fs-black.svg?style=flat&logo=apple) ![License](https://img.shields.io/badge/License-MIT-green.svg) [![CMake Build](https://github.com/PIYUSH-KUMAR1809/order-matching-engine/actions/workflows/cmake.yml/badge.svg)](https://github.com/PIYUSH-KUMAR1809/order-matching-engine/actions/workflows/cmake.yml) [![Awesome Quant](https://awesome.re/badge.svg)](https://github.com/wilsonfreitas/awesome-quant)
+![C++](https://img.shields.io/badge/C++-20-blue.svg?style=flat&logo=c%2B%2B) ![Metal](https://img.shields.io/badge/Apple_Metal-16.57B_ops%2Fs-black.svg?style=flat&logo=apple) [![PyPI](https://img.shields.io/pypi/v/fastlob-engine.svg)](https://pypi.org/project/fastlob-engine/) ![License](https://img.shields.io/badge/License-MIT-green.svg) [![CMake Build](https://github.com/PIYUSH-KUMAR1809/order-matching-engine/actions/workflows/cmake.yml/badge.svg)](https://github.com/PIYUSH-KUMAR1809/order-matching-engine/actions/workflows/cmake.yml) [![Awesome Quant](https://awesome.re/badge.svg)](https://github.com/wilsonfreitas/awesome-quant)
 
 ---
 
@@ -56,6 +56,7 @@ Every benchmark enforces **real matching output** (live 32B `Trade` ring / volum
 - **Order Semantics** ([src/Order.hpp](src/Order.hpp), [src/MatchingStrategy.hpp](src/MatchingStrategy.hpp)): `GTC`, `IOC`, `FOK`, `PostOnly`, **Iceberg/Reserve** (tail replenishment losing priority), **Stop/Stop-Limit** (cascading triggers), **Call Auction** (uniform-price max-volume uncrossing), FIFO-preserving **`Modify`** (qty-down keeps queue position), and **STP** (`CancelNewest`, `CancelOldest`, `CancelBoth`).
 - **Pre-Trade Risk Engine** ([src/RiskEngine.hpp](src/RiskEngine.hpp)): Kill switch, max order qty, `__int128` notional cap, price collar (bps), and account position tracking.
 - **Crash-Safe Persistence** ([src/Wal.hpp](src/Wal.hpp)): 48B IEEE CRC32 binary Write-Ahead Log with torn-write detection, `fsync` control, L3 snapshots, and bit-exact `Snapshot + WAL` recovery.
+- **HA Replication & Linux NUMA** ([src/Replication.hpp](src/Replication.hpp), [src/OrderBook.hpp](src/OrderBook.hpp)): Deterministic Raft-style log replication (quorum election, catch-up, conflict rejection, snapshot install) and optional `libnuma` (`mbind(MPOL_BIND)`) / `MADV_HUGEPAGE` slab allocation on Linux.
 - **Non-Blocking Gateway** ([src/TcpServer.cpp](src/TcpServer.cpp)): Single-threaded `kqueue` (macOS) / `epoll` (Linux) event loop with `TCP_NODELAY`, line framing, `BUY`/`SELL`/`CANCEL`/`MODIFY`/`SUBSCRIBE`/`GET_BOOK`.
 - **Protocols & Real Market Data**:
 
@@ -72,7 +73,14 @@ Every benchmark enforces **real matching output** (live 32B `Trade` ring / volum
 
 ## Python `fastlob` L3 & GPU Backtesting SDK
 
-Package metadata in [pyproject.toml](pyproject.toml), C ABI in [src/c_api.h](src/c_api.h), wrapper in [python/fastlob/](python/fastlob/):
+Install pre-built wheels for Linux (`x86_64`) and macOS (`arm64`) directly from [PyPI](https://pypi.org/project/fastlob-engine/):
+
+```bash
+pip install fastlob-engine
+python3 -c "import fastlob; b = fastlob.OrderBook(); b.submit_limit(1, fastlob.Side.BUY, 10000, 10); print(b.best_bid)"
+```
+
+Or build from source (package metadata in [pyproject.toml](pyproject.toml), C ABI in [src/c_api.h](src/c_api.h), wrapper in [python/fastlob/](python/fastlob/)):
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
@@ -89,7 +97,7 @@ PYTHONPATH=python python3 examples/quant_mm_sweep.py
 ## Build, Verify & Reproduce
 
 ```bash
-# Build & run all 42 GoogleTests + 8/8 parity verification checks + full suite
+# Build & run all 44 GoogleTests + 8/8 parity verification checks + full suite
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/src/benchmark --verify
