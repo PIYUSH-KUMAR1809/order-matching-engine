@@ -45,6 +45,15 @@ jobs:
           python -m build --wheel --outdir wheelhouse -C--build-option=--plat-name=${{ matrix.plat }}
           python -m zipfile -l wheelhouse/*.whl | grep "${{ matrix.lib }}"
 
+      - name: Repair Linux wheel for PyPI (manylinux)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install auditwheel patchelf
+          auditwheel repair wheelhouse/*.whl -w repaired/
+          rm -rf wheelhouse/*
+          mv repaired/*.whl wheelhouse/
+          ls -la wheelhouse/
+
       - name: Smoke-test installed wheel
         run: |
           python -m pip install wheelhouse/*.whl
